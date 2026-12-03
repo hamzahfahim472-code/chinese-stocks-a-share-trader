@@ -3,9 +3,6 @@
 A short-term trading workbench for China's A-share market — eleven deterministic
 commands, all read-only, paper-trading by default.
 
-Ported from [Jakeschincariol/day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill)
-(11 Claude skills for US day trading) and re-cut for A-share mechanics, where
-most of the original's assumptions simply break:
 
 | Assumption that breaks | What this repo does instead |
 |---|---|

@@ -34,74 +34,38 @@ directory unless `--dir` or `CN_TRADER_DIR` says otherwise.
 `watchlist` is sorted by `score`. `hits` can exceed `scanned` because 涨停池 rows
 are merged in after the k-line pass.
 
-## plan.json — written by `exit --out`
+## plan.json
 
-```json
-{
-  "code": "300750", "name": "宁德时代",
-  "entry": 212.7, "stop": 210.0, "target": 218.0,
-  "stop_basis": "开盘30分钟区间中点",
-  "risk_per_share": 2.7, "risk_pct": 1.27,
-  "reward_per_share": 5.3, "reward_pct": 2.49, "rr": 1.96,
-  "target_capped_by_limit": false,
-  "limit_down": 170.24, "limit_up": 255.36,
-  "instrument": {"board": "chinext", "limit_pct": 20.0, "t0": false, "lot": 100},
-  "holding": {"kind": "T+1", "min_hold_sessions": 1,
-              "time_stop": "最迟第 2 个交易日 10:00 前处理"},
-  "invalidation": ["跌破 210.0 收盘确认即走", "开盘跳空低于止损 → 开盘价即止损"]
-}
-```
+`exit --out` writes `code`, `entry`, `stop`, `target`, `holding`,
+`created_at`, and the current estimated price band. `budget`, `risk`, and
+`alerts` accept it via `--plan`. The T+1 stop and target apply from the first
+eligible sell session. `risk` also requires equity and a valid share count.
 
-`plan.json` is the handoff object: `budget`, `risk`, `alerts` and `paper` all
-accept `--plan`. Only `code`, `entry`, `stop`, `target` are required; extra keys
-pass through untouched.
+## budget.json
 
-## budget.json — written by `budget --out`
+On success, `budget --out` writes `shares`, `notional`, `fees`,
+`loss_at_stop`, `profit_at_target`, `cash_after`, and `caps`. If a valid
+quantity cannot fit, the response includes `ok: false`, `min_shares`, and
+`minimum` with the smallest permitted quantity's estimates.
 
-Key fields: `shares`, `lots`, `notional`, `fees.buy`, `fees.sell_at_stop`,
-`loss_at_stop`, `loss_pct_of_equity`, `decided_by` (`max_loss` | `position_cap` |
-`cash`), `cash_after`, `order`.
+## paper.json
 
-Unsizeable case:
+The ledger keeps `cash`, `positions`, and `trades`. Stock positions report
+`shares`, `sellable_shares`, `avg_cost`, and acquisition `lots` with
+`session`, `shares`, and cost including the buy fee. Realized profit uses
+first-in, first-out lot costs and the sell fee. Prior ledgers are reconstructed
+from their trade history when their balances reconcile. Legacy holdings outside
+the A-share scope are identified in the ledger.
 
-```json
-{"ok": false, "reason": "not_sizable", "min_notional": 147600.0,
- "options": ["把 position_cap_pct 提到 79% 以上", "账户至少 590,400 元…"]}
-```
+## alerts.json
 
-## paper.json — written by `paper`
-
-```json
-{
-  "cash": 78794.49, "start_cash": 100000.0, "equity": 100063.49,
-  "return_pct": 0.06,
-  "positions": {"300750": {"shares": 100, "avg_cost": 212.0,
-                            "opened_on": "2026-12-03", "last": 212.69,
-                            "unrealized": 69.0, "stop": 210.0}},
-  "trades": [{"ts": "2026-12-03 10:45:02", "side": "buy", "code": "300750",
-              "price": 212.0, "shares": 100, "fee": 5.51, "realized": 0}],
-  "stats": {"round_trips": 0, "wins": 0, "losses": 0,
-            "hit_rate_pct": null, "realized_total": 0}
-}
-```
-
-`opened_on` drives the T+1 check: selling a stock whose `opened_on` is today is
-refused before any math runs.
-
-## alerts.json — written by `alerts`
-
-`alerts[]` entries carry `id`, `when` (`price <= stop` / `price >= target` /
-`time == 14:50`), `value`, `why`, `action`, `fired`. `--check` flips `fired` and
-prints only `new_alerts`, so a cron tick does not spam.
-
-There is no daemon. Wire it with `doubao-cron-scheduler`: every 5 minutes during
-09:30–11:30 and 13:00–15:00, run
+Alerts persist per plan under `plans`. A check reports only `new_alerts` and
+persists each fired flag. Stop, target, and deadline alerts start at the
+calculated T+1 date. Quote-based checks require a recent source timestamp.
 
 ```bash
 python3 scripts/cn_trader.py alerts --plan trader/plan.json --check
 ```
-
-and speak only when `new_alerts` is non-empty.
 
 ## Narration templates
 
@@ -120,7 +84,6 @@ Plan, after `exit` + `time`:
 Risk block:
 
 > BLOCK，两处不合格：R:R 1.4 低于 2.0；按 100 股算止损亏损 3,010，超过单笔上限 2,500。
-> 要么把止损收紧到 209.5 以下，要么把股数降到 80…（一手 100 股，降不了就换标的）。
+> 按当前限额和申报门槛，`budget` 返回无法建仓。
 
-Always keep: the `as_of` time, the T+1/T+0 tag, and the caveat that odds are
-replays. Drop everything else that does not change the decision.
+Always keep: the source timestamp when available, the T+1 status, and the sample size for replay statistics. Drop everything else that does not change the decision.

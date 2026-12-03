@@ -1,35 +1,38 @@
-# Doubao A-Share Trader
+# Chinese Stocks A-Share Trader
 
-A short-term trading workbench for China's A-share market — eleven deterministic
-commands, all read-only, paper-trading by default.
+A short-term research and paper-trading workbench for mainland Chinese A-share
+stocks. It adapts the eleven workflows in
+[Jakeschincariol/day-trader-skill](https://github.com/Jakeschincariol/day-trader-skill)
+to Shanghai and Shenzhen stocks, with optional Beijing Exchange scan coverage.
 
-
-| Assumption that breaks | What this repo does instead |
+| Market rule | How the workbench handles it |
 |---|---|
-| Buy and sell the same day | Stocks are **T+1**. Same-day exits are refused; the time stop targets the next session. T+0 is applied only to 可转债 and 跨境/债券/黄金 ETF, decided per symbol. |
-| Stops and targets fill anywhere | **±10% / ±20% / ±30% price limits** by board. Targets are capped at 涨停价, and an entry sitting at 涨停 is flagged unfillable instead of recommended. |
-| Fractional / 1-share sizing | **100-share lots** (200 for 科创板), with 佣金 / 印花税 / 过户费 in the cost model. |
-| Pre-market continuous trading | **集合竞价** at 09:15–09:25, continuous trading 09:30–11:30 / 13:00–15:00, closing auction 14:57–15:00. |
-| Pelosi-style disclosure tracking | **龙虎榜** (dragon-tiger list) with 游资/机构 seats, 连板 height and 炸板 rate. |
-| Free US data (Yahoo, SEC) | Eastmoney + Tencent public endpoints, no key, no login. |
+| T+1 stock sales | The ledger tracks each acquisition separately. Shares bought during a session become sellable in the next trading session. |
+| Daily price bands | Regular board limits are ±10%, ±20% or ±30%. The risk check blocks limit-up entries. Replay accounts for next-session gaps and treats locked limit-down bars as unfilled. |
+| Stock quantities | Main Board and ChiNext buys use 100-share lots. STAR and Beijing use minimums of 200 and 100 shares respectively, with one-share increments. |
+| Session clock | Asia/Shanghai time and the published exchange closure calendar. |
+| Market context | Eastmoney provides quotes, K-lines, 涨停池 and 龙虎榜. |
 
 ## The eleven commands
 
-| Command | Job | Writes |
-|---|---|---|
-| `scan` | Sweep ~5,500 names for setups | `trader/watchlist.json` |
-| `entry` | Opening-range / level trigger, bar by bar | – |
-| `exit` | Stop, target, R multiple, T+1 time stop | `trader/plan.json` |
-| `time` | Monte Carlo replay + same-rule historical replay | – |
-| `risk` | PASS / BLOCK against your limits | – |
-| `budget` | Share count, lot rounding, all-in cost | `trader/budget.json` |
-| `paper` | Simulated book with T+1 enforcement | `trader/paper.json` |
-| `alerts` | Stop / target / flat-by alerts, once-only | `trader/alerts.json` |
-| `news` | Price + 封板 + 龙虎榜 context, plus the tool queries to run | – |
-| `smart` | 龙虎榜, 游资, 连板高度, 炸板 | – |
-| `earnings` | Earnings context + query template | – |
+| Upstream skill | A-share command | Job | Writes |
+|---|---|---|---|
+| `trader-scanner` | `scan` | Filter the A-share universe and evaluate the top liquidity candidates | `trader/watchlist.json` |
+| `trader-entry` | `entry` | Opening-range / level trigger, bar by bar | – |
+| `trader-exit` | `exit` | Stop, target, R multiple, T+1 time stop | `trader/plan.json` with `--out` |
+| `trader-timemachine` | `time` | Historical T+1 replay and resampling of completed outcomes | – |
+| `trader-risk` | `risk` | PASS / BLOCK against your limits | – |
+| `trader-budget` | `budget` | Share count, lot rounding, all-in cost | `trader/budget.json` with `--out` |
+| `trader-broker` | `paper` | Simulated book with T+1 enforcement | `trader/paper.json` |
+| `trader-alerts` | `alerts` | Stop / target / flat-by alerts, once-only | `trader/alerts.json` |
+| `trader-news` | `news` | Price + 封板 + 龙虎榜 context, plus the tool queries to run | – |
+| `trader-pelosi` | `smart` | 龙虎榜, 游资, 连板高度, 炸板 | – |
+| `trader-analyst` | `earnings` | Earnings context + query template | – |
 
-Plus `status` and `quote`.
+`paper` is the simulated ledger for the broker workflow. `smart` uses
+龙虎榜 and 涨停池 as China-market disclosure context. `earnings` produces
+filings and earnings search tasks. `status` and `quote` are additional
+diagnostic commands.
 
 Setups in `scan`: 20-day breakout, MA20 pullback, volume surge, oversold bounce,
 plus 首板 from the 涨停池.
@@ -40,14 +43,14 @@ This is a Doubao / Agent-Skills style skill folder — plain Python 3.8+, no
 dependencies beyond the standard library (`pandas` is not needed).
 
 ```bash
-git clone https://github.com/hamzahfahim472-code/doubao-a-share-trader.git
-cp -r doubao-a-share-trader/a-share-trader ~/.doubao/agent_mode/workspace/.user_skills/
+git clone https://github.com/hamzahfahim472-code/doubao-a-share-trader.git chinese-stocks-a-share-trader
+cp -r chinese-stocks-a-share-trader/a-share-trader ~/.doubao/agent_mode/workspace/.user_skills/
 ```
 
 For Claude Code or any agent that reads `SKILL.md`:
 
 ```bash
-cp -r doubao-a-share-trader/a-share-trader ~/.claude/skills/
+cp -r chinese-stocks-a-share-trader/a-share-trader ~/.claude/skills/
 ```
 
 ## Quickstart
@@ -69,8 +72,9 @@ python3 scripts/cn_trader.py paper buy --code 300750 --price 212.7 --shares 100
 python3 scripts/cn_trader.py smart --top 15 --min-net 5e7
 ```
 
-A cold `scan` takes about a minute; everything else is 1–3 s and cached per day
-under `~/.cache/cn_trader/`. Set `CN_TRADER_DIR` to move the `trader/` state folder.
+Market data is cached under `~/.cache/cn_trader/`. Set `CN_TRADER_DIR` to move
+the `trader/` state folder. `budget` is usable offline with a complete plan.
+For `risk --plan`, pass `--equity` and the `--shares` returned by `budget`.
 
 ## What the output looks like
 
@@ -86,7 +90,8 @@ under `~/.cache/cn_trader/`. Set `CN_TRADER_DIR` to move the `trader/` state fol
 ```json
 {
   "odds": {"target_first_pct": 25.4, "stop_first_pct": 65.5, "expected_R": -0.12},
-  "caveats": ["这是回放, 不是预测", "股票 T+1: 当日无法平仓, 已按下一交易日窗口模拟"]
+  "historical_same_rule": {"sessions": 20, "completed": 18, "incomplete": 2},
+  "caveats": ["历史回放，不是预测；比例仅针对完成的样本，应同时报告未完成数"]
 }
 ```
 
@@ -102,27 +107,23 @@ The risk gate answers in one word plus reasons:
 
 ## Where the numbers come from
 
-Free, key-less public endpoints: Eastmoney for snapshots, K-lines, the universe,
-涨停池 and 龙虎榜; Tencent as a quote fallback. Sina and Yahoo are blocked from the
-target environment and are not used.
+Eastmoney provides public market data. Outputs distinguish command time
+(`as_of`) from the provider's `source_timestamp`. `risk` requires a current
+quote and blocks when the timestamp is unavailable. `scan` reports data
+coverage, and `news` and `earnings` produce search queries for filings.
 
-The scripts own prices, bars, limits, fees and disclosure data. Narrative —
-公告, 新闻, 业绩, 机构观点 — is left to the agent's own search tools; `news` and
-`earnings` print the exact queries to run instead of scraping a headline feed.
+The exchange closure calendar currently covers **2026**. Outside that year the
+program reports an unavailable calendar for session-dependent checks. The
+replay uses the available five-minute bars and reports how many signals
+completed. Its fill model estimates fees and does not model order queues,
+slippage or corporate actions. Stops are estimates and can be exceeded after
+an overnight gap or a locked limit-down session.
 
-Known gaps: 5-minute history covers roughly 30 sessions, 北向 real-time flow no
-longer exists (disclosure stopped Aug 2024), and there is no holiday calendar —
-`status.latest_daily_bar` vs today is the reliable trading-day check.
+Run the offline checks from the repository root.
 
-## What it will not do
-
-- Place an order. There is no broker connector; `paper` is the only book.
-- Same-day round trip on a stock.
-- Present a target above 涨停 or a stop below 跌停 as achievable.
-- Call a coin flip a recommendation.
-
-Nothing here is investment advice. Data comes from free public endpoints and can
-be wrong, stale, or rate-limited; verify before risking money.
+```bash
+python3 -m unittest discover -s tests -v
+```
 
 ## Repo layout
 

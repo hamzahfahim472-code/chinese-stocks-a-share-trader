@@ -2,7 +2,7 @@
 """Data + market-mechanics layer for the A-share trader skill.
 
 Everything here is deterministic and offline-cacheable. Free public endpoints
-(Eastmoney / Tencent) are the default source for bulk prices and bars; the agent
+(Eastmoney) are the default source for bulk prices and bars; the agent
 uses Doubao finance tools for narrative, filings and consensus.
 
 Public API:
@@ -37,7 +37,10 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/124.0 Safari/537.36")
 REFERER = "https://quote.eastmoney.com/"
 CACHE_DIR = os.path.expanduser("~/.cache/cn_trader")
-SYS_TZ = 8  # Beijing
+CN_TZ = dt.timezone(dt.timedelta(hours=8), "Asia/Shanghai")
+
+def cn_now():
+    return dt.datetime.now(CN_TZ)
 
 
 # --------------------------------------------------------------------- http
@@ -73,12 +76,13 @@ def _get(url, tries=6, timeout=12):
         except Exception as exc:  # noqa: BLE001 - endpoint flakiness is expected
             last = exc
         _LAST_CALL[0] = time.time()
-        time.sleep(2.0 * (i + 1) + random.random())
+        if i + 1 < tries:
+            time.sleep(2.0 * (i + 1) + random.random())
     raise RuntimeError(f"request failed after {tries} tries: {last}")
 
 
 def _cache_path(key):
-    day = dt.datetime.now().strftime("%Y%m%d")
+    day = cn_now().strftime("%Y%m%d")
     d = os.path.join(CACHE_DIR, day)
     os.makedirs(d, exist_ok=True)
     safe = re.sub(r"[^0-9A-Za-z_.-]", "_", key)
@@ -95,7 +99,7 @@ def _cached(key, builder, ttl=180):
         try:
             val = json.loads(val)
         except json.JSONDecodeError:
-            val = {}
+            raise RuntimeError("Eastmoney returned invalid JSON")
     try:
         with open(p, "w", encoding="utf-8") as fh:
             json.dump(val, fh)
@@ -121,17 +125,21 @@ def secid(code: str) -> str:
     return f"0.{c}"
 
 
-def ts_code(code: str) -> str:
-    """Tencent style symbol for a sanity fallback quote."""
+def stock_board(code):
     c = norm(code)
-    if c.startswith(("6", "5", "11", "13")):
-        return "sh" + c
-    if c.startswith(("4", "8", "92")):
-        return "bj" + c
-    return "sz" + c
+    if not re.fullmatch(r"[0-9]{6}", c):
+        return None
+    if c.startswith("688"):
+        return "star"
+    if c.startswith(("300", "301")):
+        return "chinext"
+    if c.startswith("920"):
+        return "bse"
+    if c.startswith(("000", "001", "002", "003", "600", "601", "603", "605")):
+        return "main"
+    return None
 
 
-# -------------------------------------------------------------- instruments
 @dataclass
 class Instrument:
     code: str
@@ -144,32 +152,29 @@ class Instrument:
     note: str = ""
 
 
-T0_ETF_PREFIX = ("513", "159", "518", "511", "501", "561", "562", "563")  # 跨境/黄金/债券/商品
-
-
 def instrument(code: str, name: str = "") -> Instrument:
     c = norm(code)
-    n = name or ""
-    st = ("ST" in n.upper()) or n.startswith("*")
+    board = stock_board(c)
+    expected = "BJ" if board == "bse" else ("SH" if c.startswith("6") else "SZ")
+    original = str(code).strip().upper()
+    valid_formats = (c, expected + c, expected + "." + c, c + "." + expected)
+    if original not in valid_formats:
+        board = None
+    if board == "star":
+        return Instrument(c, "stock", board, 20.0, False, 200, 1, "科创板: 200股起, 1股递增")
+    if board == "chinext":
+        return Instrument(c, "stock", board, 20.0, False, 100, 100, "创业板")
+    if board == "bse":
+        return Instrument(c, "stock", board, 30.0, False, 100, 1, "北交所 ±30%")
+    if board == "main":
+        historical_st = is_risk_warning(name) and cn_now().date() < dt.date(2026, 7, 6)
+        return Instrument(c, "stock", board, 5.0 if historical_st else 10.0,
+                          False, 100, 100, "主板")
+    raise ValueError(f"{code}: only mainland Chinese A-share stocks are supported")
 
-    if c.startswith(("110", "111", "113", "118", "12", "127", "128")):
-        return Instrument(c, "cb", "cb", 20.0, True, 10, 10,
-                          "可转债: T+0, ±20% 临时停牌, 无印花税")
-    if c.startswith(("688", "689")):
-        return Instrument(c, "stock", "star", 20.0, False, 200, 1, "科创板: 200股起, 1股递增")
-    if c.startswith(("300", "301")):
-        return Instrument(c, "stock", "chinext", 20.0, False, 100, 100, "创业板")
-    if c.startswith(("4", "8", "92")):
-        return Instrument(c, "stock", "bse", 30.0, False, 100, 100, "北交所 ±30%")
-    if c.startswith(("5", "15", "16", "18", "56", "58")):
-        if c.startswith(T0_ETF_PREFIX):
-            return Instrument(c, "etf", "etf", 10.0, True, 100, 100, "跨境/黄金/债券ETF: T+0")
-        return Instrument(c, "etf", "etf", 10.0, False, 100, 100, "股票ETF: T+1")
-    if c.startswith(("000", "001", "002", "003", "600", "601", "603", "605")):
-        pct = 5.0 if st else 10.0
-        return Instrument(c, "stock", "main", pct, False, 100, 100,
-                          "ST/*ST ±5%" if st else "主板 ±10%")
-    return Instrument(c, "stock", "main", 10.0, False, 100, 100, "未知板块, 按主板处理")
+
+def is_risk_warning(name):
+    return name.upper().lstrip("*").startswith("ST") or "退" in name
 
 
 def _q2(x: float) -> Decimal:
@@ -178,8 +183,10 @@ def _q2(x: float) -> Decimal:
 
 def price_limits(code: str, prev_close: float, name: str = "") -> tuple[float, float]:
     ins = instrument(code, name)
-    up = float(_q2(prev_close * (1 + ins.limit_pct / 100.0)))
-    down = float(_q2(prev_close * (1 - ins.limit_pct / 100.0)))
+    close = Decimal(str(prev_close))
+    rate = Decimal(str(ins.limit_pct)) / 100
+    up = float(_q2(close * (1 + rate)))
+    down = float(_q2(close * (1 - rate)))
     return down, up
 
 
@@ -202,14 +209,11 @@ FEE = {
 
 
 def fees(code: str, price: float, shares: int, side: str) -> dict:
-    ins = instrument(code)
+    instrument(code)
     amount = price * shares
     comm = max(amount * FEE["commission_rate"], FEE["commission_min"])
     transfer = amount * FEE["transfer_rate"]
-    stamp = amount * FEE["stamp_rate"] if side == "sell" and ins.kind in ("stock", "etf") else 0.0
-    # 可转债免印花税; ETF 免印花税
-    if ins.kind in ("etf", "cb"):
-        stamp = 0.0
+    stamp = amount * FEE["stamp_rate"] if side == "sell" else 0.0
     total = comm + transfer + stamp
     return {"commission": round(comm, 2), "transfer": round(transfer, 2),
             "stamp": round(stamp, 2), "total": round(total, 2),
@@ -233,6 +237,7 @@ class Quote:
     vol_ratio: float   # 量比
     mcap: float        # 总市值
     float_mcap: float
+    source_timestamp: str | None = None
 
 
 def _div(v, k):
@@ -242,24 +247,45 @@ def _div(v, k):
         return 0.0
 
 
-ULIST_FIELDS = "f2,f3,f5,f6,f8,f10,f12,f14,f15,f16,f17,f18,f20,f21"
+ULIST_FIELDS = "f2,f3,f5,f6,f8,f10,f12,f14,f15,f16,f17,f18,f20,f21,f124"
+
+
+def quote_timestamp(value):
+    try:
+        return dt.datetime.fromtimestamp(int(value), CN_TZ).isoformat()
+    except (TypeError, ValueError, OSError, OverflowError):
+        return None
+
+
+def quote_is_current(q, now=None, max_age_seconds=180):
+    now = now or cn_now()
+    if q.source_timestamp is None:
+        return False
+    try:
+        source = dt.datetime.fromisoformat(q.source_timestamp).astimezone(CN_TZ)
+    except (TypeError, ValueError):
+        return False
+    return source.date() == now.date() and 0 <= (now - source).total_seconds() <= max_age_seconds
 
 
 def quote(codes) -> dict:
     if isinstance(codes, str):
         codes = [c for c in re.split(r"[,\s]+", codes) if c]
-    codes = [norm(c) for c in codes]
+    codes = [norm(c) for c in codes if stock_board(c)]
     out = {}
     for i in range(0, len(codes), 40):
         chunk = codes[i:i + 40]
         q = ",".join(secid(c) for c in chunk)
-        key = "ulist_" + q
+        key = "ulist_timestamp_" + q
         raw = _cached(key, lambda q=q: _get(
             "https://push2.eastmoney.com/api/qt/ulist.np/get"
             f"?secids={q}&fields={ULIST_FIELDS}"), ttl=30)
-        for row in (raw.get("data") or {}).get("diff") or []:
+        diff = (raw.get("data") or {}).get("diff") or []
+        if isinstance(diff, dict):
+            diff = diff.values()
+        for row in diff:
             c = row.get("f12")
-            if not c:
+            if c not in chunk:
                 continue
             out[c] = Quote(
                 code=c, name=row.get("f14") or "",
@@ -268,7 +294,8 @@ def quote(codes) -> dict:
                 low=_div(row.get("f16"), 100), prev_close=_div(row.get("f18"), 100),
                 volume=_div(row.get("f5"), 1), amount=_div(row.get("f6"), 1),
                 turnover=_div(row.get("f8"), 100), vol_ratio=_div(row.get("f10"), 100),
-                mcap=_div(row.get("f20"), 1), float_mcap=_div(row.get("f21"), 1))
+                mcap=_div(row.get("f20"), 1), float_mcap=_div(row.get("f21"), 1),
+                source_timestamp=quote_timestamp(row.get("f124")))
     return out
 
 
@@ -318,7 +345,7 @@ def _safe_page(fetch, pn):
 
 def universe(pages=60, page_size=100, include_bse=False):
     """All A-share common stocks, one paged sweep. BSE excluded by default."""
-    rows, total = [], None
+    rows, total = {}, None
 
     def fetch(pn):
         key = f"universe_{pn}_{page_size}_{include_bse}"
@@ -330,18 +357,26 @@ def universe(pages=60, page_size=100, include_bse=False):
     with futures.ThreadPoolExecutor(max_workers=5) as ex:
         pages_data = list(ex.map(lambda pn: _safe_page(fetch, pn),
                                  range(1, pages + 1)))
+    failed_pages = 0
+    received_rows = 0
     for raw in pages_data:
         data = (raw or {}).get("data") or {}
+        if not data:
+            failed_pages += 1
+            continue
         total = data.get("total") or total
         diff = data.get("diff") or []
         if isinstance(diff, dict):
             diff = list(diff.values())
+        received_rows += len(diff)
         for r in diff:
             code = r.get("f12") or ""
+            if not stock_board(code):
+                continue
             ins = instrument(code, r.get("f14") or "")
             if not include_bse and ins.board == "bse":
                 continue
-            rows.append({
+            rows[code] = {
                 "code": code, "name": r.get("f14") or "",
                 "price": _div(r.get("f2"), 100), "pct": _div(r.get("f3"), 100),
                 "volume": _div(r.get("f5"), 1), "amount": _div(r.get("f6"), 1),
@@ -351,15 +386,15 @@ def universe(pages=60, page_size=100, include_bse=False):
                 "mcap": _div(r.get("f20"), 1), "float_mcap": _div(r.get("f21"), 1),
                 "industry": r.get("f100") or "",
                 "board": ins.board, "limit_pct": ins.limit_pct, "t0": ins.t0,
-            })
-        if total and len(rows) >= total:
-            break
-    return rows
+            }
+    return list(rows.values()), {"reported_total": total, "received_rows": received_rows,
+                                 "failed_pages": failed_pages,
+                                 "complete": total is not None and received_rows >= total and not failed_pages}
 
 
 # -------------------------------------------------------------- limit-up pool
 def zt_pool(date: str | None = None):
-    d = (date or dt.datetime.now().strftime("%Y%m%d")).replace("-", "")
+    d = (date or cn_now().strftime("%Y%m%d")).replace("-", "")
     raw = _cached(f"zt_{d}", lambda: _get(
         "https://push2ex.eastmoney.com/getTopicZTPool"
         f"?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0"
@@ -367,6 +402,8 @@ def zt_pool(date: str | None = None):
     pool = ((raw.get("data") or {}).get("pool")) or []
     out = []
     for r in pool:
+        if not stock_board(r.get("c")):
+            continue
         out.append({
             "code": r.get("c"), "name": r.get("n"),
             "price": _div(r.get("p"), 1000), "pct": round(_div(r.get("zdp"), 1), 2),
@@ -390,7 +427,7 @@ def _fmt_time(v):
 
 # ---------------------------------------------------------------- dragon tiger
 def lhb(date: str | None = None, limit: int = 60):
-    d = (date or dt.datetime.now().strftime("%Y-%m-%d")).replace("/", "-")
+    d = (date or cn_now().strftime("%Y-%m-%d")).replace("/", "-")
     if len(d) == 8:
         d = f"{d[:4]}-{d[4:6]}-{d[6:]}"
     key = f"lhb_{d}_{limit}"
@@ -402,6 +439,8 @@ def lhb(date: str | None = None, limit: int = 60):
     rows = ((raw.get("result") or {}).get("data")) or []
     out = []
     for r in rows:
+        if not stock_board(r.get("SECURITY_CODE")):
+            continue
         out.append({
             "code": r.get("SECURITY_CODE"), "name": r.get("SECURITY_NAME_ABBR"),
             "close": r.get("CLOSE_PRICE"), "pct": round(r.get("CHANGE_RATE") or 0, 2),
@@ -416,11 +455,35 @@ def lhb(date: str | None = None, limit: int = 60):
 
 
 # ------------------------------------------------------------ market status
+# Official exchange closures. Extend when the next annual notice is published.
+# https://www.sse.com.cn/disclosure/dealinstruc/closed/
+HOLIDAY_RANGES = {
+    2026: (("01-01", "01-03"), ("02-15", "02-23"), ("04-04", "04-06"),
+           ("05-01", "05-05"), ("06-19", "06-21"), ("09-25", "09-27"),
+           ("10-01", "10-07")),
+}
+
+
+def session_is_open(day):
+    closures = HOLIDAY_RANGES.get(day.year)
+    if closures is None:
+        return None
+    month_day = day.strftime("%m-%d")
+    return day.weekday() < 5 and not any(start <= month_day <= end for start, end in closures)
+
+
 def market_status(now: dt.datetime | None = None) -> dict:
-    now = now or dt.datetime.now()
+    now = now or cn_now()
+    if now.tzinfo is not None:
+        now = now.astimezone(CN_TZ)
+    open_day = session_is_open(now.date())
     hm = now.hour * 60 + now.minute
-    if now.weekday() >= 5:
+    if open_day is None:
+        phase = "calendar_unavailable"
+    elif now.weekday() >= 5:
         phase = "weekend"
+    elif not open_day:
+        phase = "holiday"
     elif hm < 9 * 60 + 15:
         phase = "pre_open"
     elif hm < 9 * 60 + 25:
@@ -438,20 +501,26 @@ def market_status(now: dt.datetime | None = None) -> dict:
     else:
         phase = "closed"
     tradeable = phase in ("morning", "afternoon")
+    session = now.date().isoformat() if open_day else None
     return {"now": now.strftime("%Y-%m-%d %H:%M:%S"), "phase": phase,
-            "tradeable": tradeable,
+            "tradeable": tradeable, "session": session,
             "can_cancel": phase in ("pre_open", "call_auction") and hm < 9 * 60 + 20,
             "next_session": next_session(now)}
 
 
-def next_session(now: dt.datetime | None = None) -> str:
-    d = (now or dt.datetime.now()) + dt.timedelta(days=1)
-    while d.weekday() >= 5:
-        d += dt.timedelta(days=1)
-    return d.strftime("%Y-%m-%d")
+def next_session(now: dt.datetime | None = None) -> str | None:
+    now = now or cn_now()
+    day = (now.astimezone(CN_TZ) if now.tzinfo else now).date()
+    while True:
+        day += dt.timedelta(days=1)
+        open_day = session_is_open(day)
+        if open_day is None:
+            return None
+        if open_day:
+            return day.isoformat()
 
 
-def latest_bar_date(code="000001", klt=101) -> str | None:
+def latest_bar_date(code="600519", klt=101) -> str | None:
     try:
         bars = kline(code, klt=klt, lmt=2)
         return bars[-1].t if bars else None
@@ -461,7 +530,7 @@ def latest_bar_date(code="000001", klt=101) -> str | None:
 
 # --------------------------------------------------------------- helpers
 def ts_now() -> str:
-    return (dt.datetime.utcnow() + dt.timedelta(hours=SYS_TZ)).strftime("%Y-%m-%d %H:%M:%S")
+    return cn_now().isoformat(timespec="seconds")
 
 
 def emit(obj):

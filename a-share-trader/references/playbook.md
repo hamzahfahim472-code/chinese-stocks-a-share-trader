@@ -44,53 +44,36 @@ Never enter:
 | `pct` | entry × (1 − p%) | User insists on a fixed percent |
 | `price` | explicit | Level-based (below 前低, below 缺口) |
 
-A stop must sit below entry (script errors otherwise) and above 跌停价. If the
-stop is wider than ~2× ATR, the position is too big for the account, not "safer".
+Place the stop below entry. The target is `entry + R × risk`, with a default
+R of 2. The plan gives the buy-session band for context. Reassess the band and
+available liquidity on the first eligible sell session. A gap can cause a loss
+larger than the planned stop.
 
-Target: `entry + R × risk`. Default R = 2. `exit` caps the target at 涨停 and sets
-`target_capped_by_limit: true` — say the ceiling is the limit, not the plan.
+## Time stop
 
-## Time stops
-
-| Instrument | Rule printed in `holding.time_stop` |
-|---|---|
-| Stock (T+1) | 最迟第 2 个交易日 10:00 前处理 — the first session where selling is legal |
-| T+0 (可转债/跨境ETF) | 当日 14:50 前必须处理 |
-
-Rationale: a 打板/突破 entry either gets 溢价 at the next open or it does not.
-Holding a failed breakout for a week is how a 2% risk becomes a 12% loss.
+For the default one-session hold, review the position by 10:00 Asia/Shanghai on
+the next trading day. `time` applies T+1 before replaying the next session.
 
 ## Position sizing defaults
 
-`budget` takes the minimum of four caps and reports which one bound:
-
-| Cap | Default |
-|---|---|
-| Max loss per trade | 0.5–1.0% of equity (user sets `--max-loss-pct`) |
-| Position size | 25% of equity (`--position-cap-pct`) |
-| Cash buffer | 5% kept back (`--buffer-pct`) |
-| Lot constraint | 100 shares (200 for 科创板), rounded **down** |
-
-High-priced names often cannot be sized: 贵州茅台 at ~1,470 needs ¥147,000 for one
-lot. `budget` returns `ok: false` with the equity required — relay that instead of
-quietly sizing a fraction.
+`budget` finds the largest valid board quantity whose fee-inclusive stop loss
+and entry cost fit the risk and cash caps, and whose entry notional fits the
+position cap. The defaults are 1% equity risk, 25% position notional, and a 5%
+cash buffer. If the minimum allowed quantity fails a cap, it reports
+`ok: false` and the minimum-size estimates.
 
 ## Risk gate defaults
 
-| Check | Default | Blocks? |
-|---|---|---|
-| Stop present | required | yes |
-| Stop below entry | required | yes |
-| Loss at stop ≤ cap | 1% equity | yes |
-| R:R | ≥ 2.0 | yes |
-| Target ≤ 涨停 | required | yes |
-| Not at 涨停 now | required | warn |
-| Tradable (volume > 0) | required | yes |
-| Liquidity ≥ 3,000万 | warn only | warn |
-| ST/*ST | warn only | warn |
-| T+1 conflict | blocks same-day exit | yes |
-| Trades per day ≤ 3 | yes | yes |
-| Daily realized loss ≥ 3% | stop for the day | yes |
+| Check | Default treatment |
+|---|---|
+| Plan prices, share quantity, and equity | Required |
+| Current continuous session and fresh quote | Required |
+| Entry within today's band and below limit-up | Required |
+| Estimated loss at stop including fees | At or below 1% of equity |
+| Estimated reward-to-risk including fees | At least 2.0 |
+| Turnover below ¥30 million | Warning |
+| Risk warning, delisting or same-day exit | Block |
+| Existing paper fills and realized loss | Block once daily thresholds are reached |
 
 ## Reading 涨停板 and 情绪
 

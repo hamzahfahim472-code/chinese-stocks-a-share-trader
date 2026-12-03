@@ -1,8 +1,6 @@
 # Data Endpoints and Field Maps
 
-Free public sources, no key, no login. Verified reachable from the Doubao cloud
-VM. Sina and Yahoo endpoints are **blocked** from this environment — do not add
-them.
+Eastmoney public endpoints provide A-share market data.
 
 ## Sources
 
@@ -14,23 +12,19 @@ them.
 | Universe (paged) | `push2.eastmoney.com/api/qt/clist/get?pn=…&pz=100&fs=m:0+t:6,…&fields=…` |
 | 涨停池 | `push2ex.eastmoney.com/getTopicZTPool?ut=7eea…&date=YYYYMMDD` |
 | 龙虎榜 | `datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPT_DAILYBILLBOARD_DETAILSNEW` |
-| Fallback quote | `qt.gtimg.cn/q=sh600519` (Tencent, text format) |
 
-`secid`: `1.` for 6/5/11/13-prefixed (SH), `0.` for 0/3/12/15/16 (SZ) and 4/8/920
-(BJ).
+`secid` uses the provider market ID with a six-digit stock code.
 
 ## K-line
 
 `klt`: 101 daily · 102 weekly · 5 / 15 / 30 / 60 minutes. `fqt`: 1 前复权, 2 后复权,
-0 不复权. Keep 1 — adjusted bars are what indicator math assumes.
+0 不复权. Indicators use adjusted daily bars. Intraday entry checks and replay use unadjusted bars.
 
 Response rows are `date,open,close,high,low,volume,amount`. **Order matters**:
 open, close, high, low. Swapping close and high silently breaks every ATR and
 breakout number.
 
-Depth: daily up to thousands of bars; **5-minute history is limited to roughly
-1,500 bars (~30 sessions)** regardless of `lmt`. `time` therefore defaults to
-`--days 60` but its pool will be smaller. Report the real `pool_size`.
+Five-minute history can be shorter than requested. Report `observed_sessions` and completed replay outcomes.
 
 ## Snapshot fields
 
@@ -47,6 +41,7 @@ Depth: daily up to thousands of bars; **5-minute history is limited to roughly
 | f15 / f16 / f17 / f18 | high / low / open / prev_close | ÷100 |
 | f20 / f21 | 总市值 / 流通市值 | 元 |
 | f100 | 行业 | – |
+| f124 | Source timestamp when supplied | Unix seconds |
 
 Do **not** pass `fltt=2&invt=2` to `clist` — those flags return pre-divided
 floats and then the ÷100 in the parser double-divides. This bug produced prices
@@ -78,10 +73,10 @@ non-empty list and reports which date it used.
 - Cache: `~/.cache/cn_trader/<YYYYMMDD>/<key>.json`. TTL 30 s for quotes, 120 s
   for k-lines, 300 s for the universe and 龙虎榜.
 - Delete the day folder to force a cold fetch.
-- Retries: 6 attempts, exponential backoff with jitter, host rotation
+- Retries: 6 attempts, increasing backoff with jitter, host rotation
   `push2his → push2delay`, and a global 120 ms minimum gap. The proxy in front of
   Eastmoney returns intermittent `503` / `upstream connect error` under bursts —
-  that is normal, not an outage.
+  this can cause partial scan coverage.
 - On final failure the script exits 2 with `{"error": …}`. Report the failure;
   never substitute a remembered price.
 

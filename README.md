@@ -43,7 +43,7 @@ This is a Doubao / Agent-Skills style skill folder — plain Python 3.8+, no
 dependencies beyond the standard library (`pandas` is not needed).
 
 ```bash
-git clone https://github.com/hamzahfahim472-code/doubao-a-share-trader.git chinese-stocks-a-share-trader
+git clone https://github.com/hamzahfahim472-code/chinese-stocks-a-share-trader.git chinese-stocks-a-share-trader
 cp -r chinese-stocks-a-share-trader/a-share-trader ~/.doubao/agent_mode/workspace/.user_skills/
 ```
 
